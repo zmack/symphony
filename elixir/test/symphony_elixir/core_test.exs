@@ -86,6 +86,55 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "123")
     assert {:error, {:unsupported_tracker_kind, "123"}} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: nil,
+      tracker_project_slug: nil
+    )
+
+    assert {:error, :missing_jira_api_token} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: "jira-token",
+      tracker_email: nil,
+      tracker_project_slug: nil
+    )
+
+    assert {:error, :missing_jira_email} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: "jira-token",
+      tracker_email: "user@example.com",
+      tracker_endpoint: nil,
+      tracker_project_slug: nil
+    )
+
+    assert {:error, :missing_jira_endpoint} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: "jira-token",
+      tracker_email: "user@example.com",
+      tracker_endpoint: "https://company.atlassian.net",
+      tracker_project_key: nil,
+      tracker_project_slug: nil
+    )
+
+    assert {:error, :missing_jira_project_key} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: "jira-token",
+      tracker_email: "user@example.com",
+      tracker_endpoint: "https://company.atlassian.net",
+      tracker_project_key: "PROJ",
+      tracker_project_slug: nil
+    )
+
+    assert :ok = Config.validate!()
   end
 
   test "current WORKFLOW.md file is valid and complete" do
@@ -131,6 +180,52 @@ defmodule SymphonyElixir.CoreTest do
     assert Config.settings!().tracker.api_key == env_api_key
     assert Config.settings!().tracker.project_slug == "project"
     assert :ok = Config.validate!()
+  end
+
+  test "jira api token resolves from JIRA_API_TOKEN env var" do
+    previous_jira_api_token = System.get_env("JIRA_API_TOKEN")
+    previous_jira_email = System.get_env("JIRA_EMAIL")
+    env_api_token = "test-jira-api-token"
+
+    on_exit(fn ->
+      restore_env("JIRA_API_TOKEN", previous_jira_api_token)
+      restore_env("JIRA_EMAIL", previous_jira_email)
+    end)
+
+    System.put_env("JIRA_API_TOKEN", env_api_token)
+    System.put_env("JIRA_EMAIL", "jira@example.com")
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: nil,
+      tracker_email: nil,
+      tracker_endpoint: "https://company.atlassian.net",
+      tracker_project_key: "PROJ",
+      tracker_project_slug: nil
+    )
+
+    assert Config.settings!().tracker.api_key == env_api_token
+    assert Config.settings!().tracker.email == "jira@example.com"
+    assert :ok = Config.validate!()
+  end
+
+  test "jira assignee resolves from JIRA_ASSIGNEE env var" do
+    previous_jira_assignee = System.get_env("JIRA_ASSIGNEE")
+
+    on_exit(fn -> restore_env("JIRA_ASSIGNEE", previous_jira_assignee) end)
+    System.put_env("JIRA_ASSIGNEE", "jira-user-id")
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: "token",
+      tracker_email: "user@example.com",
+      tracker_endpoint: "https://company.atlassian.net",
+      tracker_project_key: "PROJ",
+      tracker_assignee: nil,
+      tracker_project_slug: nil
+    )
+
+    assert Config.settings!().tracker.assignee == "jira-user-id"
   end
 
   test "linear assignee resolves from LINEAR_ASSIGNEE env var" do
@@ -883,7 +978,7 @@ defmodule SymphonyElixir.CoreTest do
 
     prompt = PromptBuilder.build_prompt(issue)
 
-    assert prompt =~ "You are working on a Linear issue."
+    assert prompt =~ "You are working on an issue."
     assert prompt =~ "Identifier: MT-777"
     assert prompt =~ "Title: Make fallback prompt useful"
     assert prompt =~ "Body:"

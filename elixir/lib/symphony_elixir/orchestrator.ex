@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.Orchestrator do
   @moduledoc """
-  Polls Linear and dispatches repository copies to Codex-backed workers.
+  Polls the configured tracker and dispatches repository copies to Codex-backed workers.
   """
 
   use GenServer
@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Orchestrator do
   import Bitwise, only: [<<<: 2]
 
   alias SymphonyElixir.{AgentRunner, Config, StatusDashboard, Tracker, Workspace}
-  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Tracker.Issue
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
@@ -227,14 +227,31 @@ defmodule SymphonyElixir.Orchestrator do
     with :ok <- Config.validate!(),
          {:ok, issues} <- Tracker.fetch_candidate_issues(),
          true <- available_slots(state) > 0 do
+      Logger.info("Dispatch check: #{length(issues)} candidate(s), #{available_slots(state)} slot(s) available, #{MapSet.size(state.claimed)} claimed, #{map_size(state.running)} running")
       choose_issues(issues, state)
     else
       {:error, :missing_linear_api_token} ->
-        Logger.error("Linear API token missing in WORKFLOW.md")
+        Logger.error("Tracker API token missing in WORKFLOW.md (Linear)")
         state
 
       {:error, :missing_linear_project_slug} ->
-        Logger.error("Linear project slug missing in WORKFLOW.md")
+        Logger.error("Tracker project slug missing in WORKFLOW.md (Linear)")
+        state
+
+      {:error, :missing_jira_api_token} ->
+        Logger.error("Tracker API token missing in WORKFLOW.md (Jira)")
+        state
+
+      {:error, :missing_jira_email} ->
+        Logger.error("Tracker email missing in WORKFLOW.md (Jira)")
+        state
+
+      {:error, :missing_jira_endpoint} ->
+        Logger.error("Tracker endpoint missing in WORKFLOW.md (Jira)")
+        state
+
+      {:error, :missing_jira_project_key} ->
+        Logger.error("Tracker project key missing in WORKFLOW.md (Jira)")
         state
 
       {:error, :missing_tracker_kind} ->
@@ -264,10 +281,11 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       {:error, reason} ->
-        Logger.error("Failed to fetch from Linear: #{inspect(reason)}")
+        Logger.error("Failed to fetch from tracker: #{inspect(reason)}")
         state
 
       false ->
+        Logger.info("Dispatch check: no available slots (#{map_size(state.running)} running, max #{state.max_concurrent_agents})")
         state
     end
   end
@@ -526,6 +544,7 @@ defmodule SymphonyElixir.Orchestrator do
       if should_dispatch_issue?(issue, state_acc, active_states, terminal_states) do
         dispatch_issue(state_acc, issue)
       else
+        log_skip_reason(issue, state_acc, active_states, terminal_states)
         state_acc
       end
     end)
@@ -567,6 +586,27 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp should_dispatch_issue?(_issue, _state, _active_states, _terminal_states), do: false
+
+  defp log_skip_reason(
+         %Issue{} = issue,
+         %State{running: running, claimed: claimed} = state,
+         active_states,
+         terminal_states
+       ) do
+    reasons =
+      []
+      |> then(fn r -> if !candidate_issue?(issue, active_states, terminal_states), do: ["not_candidate(state=#{inspect(issue.state)}, active_states=#{inspect(MapSet.to_list(active_states))})"] ++ r, else: r end)
+      |> then(fn r -> if todo_issue_blocked_by_non_terminal?(issue, terminal_states), do: ["blocked_by_dependency"] ++ r, else: r end)
+      |> then(fn r -> if MapSet.member?(claimed, issue.id), do: ["already_claimed"] ++ r, else: r end)
+      |> then(fn r -> if Map.has_key?(running, issue.id), do: ["already_running"] ++ r, else: r end)
+      |> then(fn r -> if available_slots(state) <= 0, do: ["no_slots"] ++ r, else: r end)
+      |> then(fn r -> if !state_slots_available?(issue, running), do: ["state_slots_full(#{issue.state})"] ++ r, else: r end)
+      |> then(fn r -> if !worker_slots_available?(state), do: ["no_worker_capacity"] ++ r, else: r end)
+
+    Logger.debug("Skipping #{issue_context(issue)}: #{Enum.join(reasons, ", ")}")
+  end
+
+  defp log_skip_reason(_issue, _state, _active_states, _terminal_states), do: :ok
 
   defp state_slots_available?(%Issue{state: issue_state}, running) when is_map(running) do
     limit = Config.max_concurrent_agents_for_state(issue_state)

@@ -290,7 +290,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     assert Jason.decode!(response["output"]) == %{
              "error" => %{
-               "message" => "Linear GraphQL tool execution failed.",
+               "message" => "Tool execution failed.",
                "reason" => ":boom"
              }
            }
@@ -306,5 +306,110 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     assert response["success"] == true
     assert response["output"] == ":ok"
+  end
+
+  test "jira_rest executes successful REST requests" do
+    response =
+      DynamicTool.execute(
+        "jira_rest",
+        %{"method" => "GET", "path" => "/rest/api/3/issue/PROJ-1"},
+        jira_client: fn method, path, body ->
+          assert method == "GET"
+          assert path == "/rest/api/3/issue/PROJ-1"
+          assert body == nil
+          {:ok, %{status: 200, body: %{"key" => "PROJ-1", "fields" => %{"summary" => "Test"}}}}
+        end
+      )
+
+    assert response["success"] == true
+    assert Jason.decode!(response["output"]) == %{"key" => "PROJ-1", "fields" => %{"summary" => "Test"}}
+  end
+
+  test "jira_rest passes body for POST requests" do
+    test_pid = self()
+
+    response =
+      DynamicTool.execute(
+        "jira_rest",
+        %{
+          "method" => "POST",
+          "path" => "/rest/api/3/issue/PROJ-1/comment",
+          "body" => %{"body" => %{"type" => "doc"}}
+        },
+        jira_client: fn method, path, body ->
+          send(test_pid, {:jira_called, method, path, body})
+          {:ok, %{status: 201, body: %{"id" => "comment-1"}}}
+        end
+      )
+
+    assert_received {:jira_called, "POST", "/rest/api/3/issue/PROJ-1/comment", %{"body" => %{"type" => "doc"}}}
+    assert response["success"] == true
+  end
+
+  test "jira_rest marks non-2xx responses as failures" do
+    response =
+      DynamicTool.execute(
+        "jira_rest",
+        %{"method" => "GET", "path" => "/rest/api/3/issue/NOPE"},
+        jira_client: fn _method, _path, _body ->
+          {:ok, %{status: 404, body: %{"errorMessages" => ["Issue not found"]}}}
+        end
+      )
+
+    assert response["success"] == false
+    decoded = Jason.decode!(response["output"])
+    assert decoded["error"]["status"] == 404
+  end
+
+  test "jira_rest rejects missing method" do
+    response =
+      DynamicTool.execute(
+        "jira_rest",
+        %{"path" => "/rest/api/3/issue/PROJ-1"},
+        jira_client: fn _m, _p, _b -> flunk("should not be called") end
+      )
+
+    assert response["success"] == false
+    assert Jason.decode!(response["output"])["error"]["message"] =~ "method"
+  end
+
+  test "jira_rest rejects missing path" do
+    response =
+      DynamicTool.execute(
+        "jira_rest",
+        %{"method" => "GET"},
+        jira_client: fn _m, _p, _b -> flunk("should not be called") end
+      )
+
+    assert response["success"] == false
+    assert Jason.decode!(response["output"])["error"]["message"] =~ "path"
+  end
+
+  test "jira_rest rejects invalid argument types" do
+    response =
+      DynamicTool.execute(
+        "jira_rest",
+        "not valid",
+        jira_client: fn _m, _p, _b -> flunk("should not be called") end
+      )
+
+    assert response["success"] == false
+    assert Jason.decode!(response["output"])["error"]["message"] =~ "jira_rest"
+  end
+
+  test "tool_specs returns jira_rest when tracker kind is jira" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "jira",
+      tracker_api_token: "token",
+      tracker_email: "user@example.com",
+      tracker_endpoint: "https://company.atlassian.net",
+      tracker_project_key: "PROJ",
+      tracker_project_slug: nil
+    )
+
+    specs = DynamicTool.tool_specs()
+    assert length(specs) == 1
+    assert hd(specs)["name"] == "jira_rest"
+    assert hd(specs)["inputSchema"]["required"] == ["method", "path"]
   end
 end

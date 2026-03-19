@@ -46,9 +46,11 @@ defmodule SymphonyElixir.Config.Schema do
 
     embedded_schema do
       field(:kind, :string)
-      field(:endpoint, :string, default: "https://api.linear.app/graphql")
+      field(:endpoint, :string)
       field(:api_key, :string)
       field(:project_slug, :string)
+      field(:project_key, :string)
+      field(:email, :string)
       field(:assignee, :string)
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
@@ -59,7 +61,7 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :assignee, :active_states, :terminal_states],
+        [:kind, :endpoint, :api_key, :project_slug, :project_key, :email, :assignee, :active_states, :terminal_states],
         empty_values: []
       )
     end
@@ -366,11 +368,7 @@ defmodule SymphonyElixir.Config.Schema do
   end
 
   defp finalize_settings(settings) do
-    tracker = %{
-      settings.tracker
-      | api_key: resolve_secret_setting(settings.tracker.api_key, System.get_env("LINEAR_API_KEY")),
-        assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
-    }
+    tracker = finalize_tracker(settings.tracker)
 
     workspace = %{
       settings.workspace
@@ -384,6 +382,29 @@ defmodule SymphonyElixir.Config.Schema do
     }
 
     %{settings | tracker: tracker, workspace: workspace, codex: codex}
+  end
+
+  defp finalize_tracker(%{kind: "jira"} = tracker) do
+    %{
+      tracker
+      | api_key: resolve_secret_setting(tracker.api_key, System.get_env("JIRA_API_TOKEN")),
+        email: resolve_secret_setting(tracker.email, System.get_env("JIRA_EMAIL")),
+        assignee: resolve_secret_setting(tracker.assignee, System.get_env("JIRA_ASSIGNEE"))
+    }
+  end
+
+  defp finalize_tracker(tracker) do
+    tracker = %{
+      tracker
+      | api_key: resolve_secret_setting(tracker.api_key, System.get_env("LINEAR_API_KEY")),
+        assignee: resolve_secret_setting(tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
+    }
+
+    if is_nil(tracker.endpoint) do
+      %{tracker | endpoint: "https://api.linear.app/graphql"}
+    else
+      tracker
+    end
   end
 
   defp normalize_keys(value) when is_map(value) do
